@@ -19,6 +19,8 @@ export function getImageMimeType(filename) {
       return 'image/webp';
     case '.gif':
       return 'image/gif';
+    case '.safetensors':
+      return 'application/octet-stream';
     case '.png':
     default:
       return 'image/png';
@@ -66,6 +68,47 @@ export async function uploadImageToComfy(comfyUrl, fileBuffer, filename) {
 }
 
 /**
+ * Helper to upload a `.safetensors` latent file to ComfyUI's input directory via `/upload/image`.
+ */
+export async function uploadLatentToComfy(comfyUrl, fileBuffer, filename) {
+  const uploadUrl = `${comfyUrl}/upload/image`;
+  const boundary = `----LatentUploadBoundary${Math.random().toString(36).substring(2)}`;
+  const header =
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="image"; filename="${filename}"\r\n` +
+    `Content-Type: application/octet-stream\r\n\r\n`;
+  const overwriteField =
+    `\r\n--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue`;
+  const footer = `\r\n--${boundary}--\r\n`;
+
+  const body = Buffer.concat([
+    Buffer.from(header, 'utf-8'),
+    fileBuffer,
+    Buffer.from(overwriteField, 'utf-8'),
+    Buffer.from(footer, 'utf-8')
+  ]);
+
+  const response = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      'Content-Length': body.length.toString()
+    },
+    body,
+    signal: AbortSignal.timeout(120000)
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Failed to upload latent to ComfyUI: ${response.statusText} - ${errorText}`);
+  }
+
+  const result = await response.json();
+  return result.name;
+}
+
+/**
  * Submits the workflow prompt to ComfyUI.
  */
 export async function queuePromptToComfy(comfyUrl, workflow, clientId) {
@@ -99,11 +142,11 @@ export async function queuePromptToComfy(comfyUrl, workflow, clientId) {
 /**
  * Downloads a file from ComfyUI view endpoint.
  */
-export async function downloadComfyFile(comfyUrl, filename, subfolder, type, localDestPath) {
+export async function downloadComfyFile(comfyUrl, filename, subfolder, type, localDestPath, timeoutMs = 60000) {
   const params = new URLSearchParams({ filename, subfolder: subfolder || '', type: type || 'output' });
   const viewUrl = `${comfyUrl}/view?${params.toString()}`;
   
-  const response = await fetch(viewUrl, { signal: AbortSignal.timeout(60000) });
+  const response = await fetch(viewUrl, { signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) {
     throw new Error(`Failed to download file from ComfyUI: ${response.statusText}`);
   }

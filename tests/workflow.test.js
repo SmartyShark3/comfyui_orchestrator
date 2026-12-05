@@ -294,5 +294,43 @@ describe('Workflow JSON preparation', () => {
     expect(workflow["4"].inputs["ref_images.ref_image_1"]).toEqual(["2", 0]);
     expect(workflow["4"].inputs["ref_images.ref_image_2"]).toBeUndefined();
   });
+
+  it('populates continuity latent nodes, shot number, and strips MiniMaxH3ImageToVideo.first_frame on Round 2+', () => {
+    const baseWorkflow = {
+      "1": { "inputs": { "image": "old.png" }, "class_type": "LoadAndResizeImage", "_meta": { "title": "APP_INPUT_IMAGE" } },
+      "2": { "inputs": { "value": 1 }, "class_type": "PrimitiveInt", "_meta": { "title": "APP_SHOT_NUMBER" } },
+      "3": { "inputs": { "latent_path": "old.safetensors", "clip_index": 5, "folder": "output" }, "class_type": "GeiruLoadLatent", "_meta": { "title": "APP_INPUT_LATENT" } },
+      "4": { "inputs": { "latent_path": "oldk.safetensors", "clip_index": 5, "folder": "output" }, "class_type": "GeiruLoadLatent", "_meta": { "title": "APP_KEYSTONE_LATENT" } },
+      "5": { "inputs": { "width": ["1", 2], "height": ["1", 3], "first_frame": ["1", 0] }, "class_type": "MiniMaxH3ImageToVideo" },
+      "6": { "inputs": { "width": ["10", 1], "height": ["11", 1], "first_frame": ["1", 0] }, "class_type": "MiniMaxH3ImageToVideo" },
+      "7": { "inputs": {}, "class_type": "GeiruSaveLatent", "_meta": { "title": "APP_OUTPUT_LATENT" } },
+      "8": { "inputs": {}, "class_type": "SaveVideo", "_meta": { "title": "APP_OUTPUT_VIDEO" } }
+    };
+
+    // Round 1: no inputLatent -> clip_index 0, shot 1, first_frame preserved
+    const round1 = prepareWorkflowJson(baseWorkflow, "p1", 101, "root.png", "", {}, {
+      shotNumber: 1
+    });
+    expect(round1.latentOutputNodeId).toBe("7");
+    expect(round1.workflow["2"].inputs.value).toBe(1);
+    expect(round1.workflow["3"].inputs).toEqual({ latent_path: "", clip_index: 0, folder: "input" });
+    expect(round1.workflow["4"].inputs).toEqual({ latent_path: "", clip_index: 0, folder: "input" });
+    expect(round1.workflow["5"].inputs.first_frame).toEqual(["1", 0]);
+    expect(round1.workflow["6"].inputs.first_frame).toEqual(["1", 0]);
+
+    // Round 2+: inputLatent + keystoneLatent -> clip_index 1, folder input, first_frame removed while keeping width/height
+    const round2 = prepareWorkflowJson(baseWorkflow, "p2", 202, "root.png", "", {}, {
+      inputLatent: "parent_latent.safetensors",
+      keystoneLatent: "round1_keystone.safetensors",
+      shotNumber: 3
+    });
+    expect(round2.workflow["2"].inputs.value).toBe(3);
+    expect(round2.workflow["3"].inputs).toEqual({ latent_path: "parent_latent.safetensors", clip_index: 1, folder: "input" });
+    expect(round2.workflow["4"].inputs).toEqual({ latent_path: "round1_keystone.safetensors", clip_index: 1, folder: "input" });
+    expect(round2.workflow["5"].inputs.first_frame).toBeUndefined();
+    expect(round2.workflow["5"].inputs.width).toEqual(["1", 2]);
+    expect(round2.workflow["6"].inputs.first_frame).toBeUndefined();
+    expect(round2.workflow["6"].inputs.height).toEqual(["11", 1]);
+  });
 });
 

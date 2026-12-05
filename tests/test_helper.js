@@ -39,6 +39,7 @@ export function createTestPool(options = {}, mockOverrides = {}) {
       promptOutputNodeId: '13'
     })),
     uploadImage: vi.fn().mockImplementation((serverUrl, fileBuffer, filename) => Promise.resolve(filename)),
+    uploadLatent: vi.fn().mockImplementation((serverUrl, fileBuffer, filename) => Promise.resolve(filename)),
     queuePrompt: vi.fn().mockImplementation((serverUrl, workflow, clientId) => Promise.resolve('prompt-test-123')),
     downloadFile: vi.fn().mockImplementation((serverUrl, filename, subfolder, type, localDestPath) => Promise.resolve()),
     getPromptHistory: vi.fn().mockImplementation((serverUrl, promptId) => Promise.resolve({
@@ -53,12 +54,16 @@ export function createTestPool(options = {}, mockOverrides = {}) {
   };
 
   class TestComfyServerPool extends ComfyServerPool {
-    prepareWorkflow(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages) {
-      return TestComfyServerPool.mocks.prepareWorkflow(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages);
+    prepareWorkflow(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages, continuityOptions) {
+      return TestComfyServerPool.mocks.prepareWorkflow(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages, continuityOptions);
     }
 
     async uploadImage(serverUrl, fileBuffer, filename) {
       return TestComfyServerPool.mocks.uploadImage(serverUrl, fileBuffer, filename);
+    }
+
+    async uploadLatent(serverUrl, fileBuffer, filename) {
+      return TestComfyServerPool.mocks.uploadLatent(serverUrl, fileBuffer, filename);
     }
 
     async queuePrompt(serverUrl, workflow, clientId) {

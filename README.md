@@ -25,9 +25,9 @@
   - Detects unmanaged or stale jobs in ComfyUI queues upon connection, interrupts running orphans, and sweeps them from the queue.
 - 🎨 **Workflow Automation & Parameter Injection (`prepareWorkflowJson`)**:
   - Deep-clone JSON workflow mutation without modifying source template objects.
-  - Standardized `_meta.title` node marker convention for prompts, seeds, input images, negative prompts, output nodes, and extracted wildcard outputs (`APP_PROMPT_OUTPUT`).
+  - Standardized `_meta.title` node marker convention for prompts, seeds, primary and secondary reference images (`APP_INPUT_IMAGE_2..N` with automatic pruning of unused slots), negative prompts, latent continuity (`APP_INPUT_LATENT`, `APP_KEYSTONE_LATENT`, `APP_SHOT_NUMBER`, `APP_OUTPUT_LATENT`), output nodes, and extracted wildcard outputs (`APP_PROMPT_OUTPUT`).
 - 🌐 **Zero-Dependency REST API Helpers**:
-  - Standalone helper functions for `/upload/image`, `/prompt`, `/history`, `/view`, and `/interrupt`.
+  - Standalone helper functions for `/upload/image` (images and `.safetensors` latents via `uploadLatentToComfy`), `/prompt`, `/history`, `/view`, and `/interrupt`.
 
 ---
 
@@ -125,6 +125,8 @@ const pool = new ComfyServerPool(options);
 | `recoveryTimeoutMs` | `number` | `60000` | Max duration (ms) to wait for disconnected server reconnection before failing active jobs. |
 | `telemetryIntervalMs` | `number` | `5000` | Interval (ms) for polling temperature telemetry from `/custom_comfy_monitoring/temp`. |
 | `historyRetryMaxTimeMs` | `number` | `30000` | Max time (ms) for progressive backoff polling of `/history/{promptId}` outputs after execution. |
+| `watchdogIntervalMs` | `number` | `10000` | Interval (ms) for the active-job watchdog and inactivity check (`0` disables). |
+| `jobInactivityTimeoutMs` | `number` | `900000` | Max duration (ms) with no WebSocket `progress`/`executing` activity before interrupting a stagnant job (`0` in test env). |
 | `getTrackedPromptIds` | `() => Set<string>` | `() => new Set()` | Optional callback returning prompt IDs tracked by external app to protect them from orphan sweeping. |
 | `serverStates` | `Map` | `new Map()` | Optional pre-existing server states map. |
 
@@ -137,7 +139,7 @@ const pool = new ComfyServerPool(options);
 - **`pool.getServerState(serverUrl)`**: Returns a snapshot `{ status, activeJob, cpuTemp, gpuTemp, supportedWorkflows }` or `null`.
 - **`pool.getHealthList()`**: Returns an array of `{ url, status, activeJob, cpuTemp, gpuTemp, supportedWorkflows }` for all configured servers.
 - **`pool.syncServers(newServers)`**: Dynamically updates the server list, connects to new servers, and disconnects removed servers.
-- **`pool.dispatch(serverUrl, job)`**: Dispatches a generation job. Returns a `Promise<{ serverUrl, promptId, history, resolvedPrompt }>`.
+- **`pool.dispatch(serverUrl, job)`**: Dispatches a generation job (or adopts an in-flight `job.promptId`). Returns a `Promise<{ serverUrl, promptId, history, resolvedPrompt, savedLatent }>`.
 - **`pool.cancel(serverUrl, jobId)`**: Cancels an active job on a specific server, interrupts execution on ComfyUI, and rejects the dispatch promise.
 - **`pool.interruptJobs(predicateFn)`**: Cancels and interrupts all active jobs where `predicateFn(activeJob)` evaluates to `true`.
 
@@ -146,12 +148,18 @@ const pool = new ComfyServerPool(options);
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `id` | `string` | Yes | Unique identifier for the job. |
+| `promptId` | `string \| null` | No | Existing ComfyUI prompt ID to adopt in-flight without re-uploading inputs or re-queuing. |
 | `jobType` | `'image' \| 'video'` | Yes | Determines whether output is extracted from `APP_OUTPUT_IMAGE` or `APP_OUTPUT_VIDEO`. |
 | `prompt` | `string` | Yes | Positive prompt injected into `APP_PROMPT`. |
 | `seed` | `number` | Yes | Seed injected into `APP_SEED`. |
 | `workflowTemplate` | `object` | Yes | ComfyUI API workflow JSON object. |
 | `negativePrompt` | `string` | No | Suffix appended to `APP_NEGATIVE_PROMPT`. |
-| `inputImage` | `{ buffer: Buffer, filename: string }` | No | Uploaded to ComfyUI `/upload/image` and filename injected into `APP_INPUT_IMAGE`. |
+| `inputImage` | `{ buffer: Buffer, filename: string }` | No | Uploaded to ComfyUI `/upload/image` and filename injected into `APP_INPUT_IMAGE` / `APP_INPUT_IMAGE_1`. |
+| `extraInputImages` | `Record<string, string \| { buffer: Buffer, filename: string }>` | No | Secondary reference images mapped by `APP_INPUT_IMAGE_2..N` slot title; `{ buffer, filename }` entries are uploaded automatically. |
+| `inputLatent` | `string \| { buffer: Buffer, filename: string }` | No | Parent `.safetensors` latent for `APP_INPUT_LATENT`; `{ buffer, filename }` entries are uploaded via `uploadLatentToComfy`. |
+| `keystoneLatent` | `string \| { buffer: Buffer, filename: string }` | No | Anchor `.safetensors` latent for `APP_KEYSTONE_LATENT` (reuses the `inputLatent` upload without re-uploading when identical). |
+| `shotNumber` | `number` | No | 1-based shot index injected into `APP_SHOT_NUMBER`. |
+| `latentOutputDestPath` | `string` | No | Local destination path where `APP_OUTPUT_LATENT` (`outputs[id].latents[0]`) will be downloaded when present. |
 | `outputDestPath` | `string` | Yes | Local destination file path where generated image/video will be downloaded. |
 
 #### Events Emitted by `ComfyServerPool`
@@ -219,13 +227,20 @@ const {
   foundNegativePrompt,
   videoOutputNodeId,
   imageOutputNodeId,
-  promptOutputNodeId
+  promptOutputNodeId,
+  latentOutputNodeId
 } = prepareWorkflowJson(
   rawWorkflowJson,
   'cinematic portrait of an astronaut on Mars', // Positive prompt
   123456789,                                   // Seed
-  'uploaded_source.png',                       // Input image name
-  'bad quality, lowres, watermark'             // Negative prompt suffix
+  'uploaded_source.png',                       // Primary input image name
+  'bad quality, lowres, watermark',            // Negative prompt suffix
+  { APP_INPUT_IMAGE_2: 'style_ref.png' },      // Optional extra reference images
+  {                                            // Optional latent continuity options
+    inputLatent: 'prev_shot.safetensors',
+    keystoneLatent: 'shot1_keystone.safetensors',
+    shotNumber: 2
+  }
 );
 ```
 
@@ -235,10 +250,15 @@ const {
 |---|---|---|
 | `APP_PROMPT` | `inputs.text` or `inputs.value` | Injects positive prompt string. |
 | `APP_SEED` | `inputs.seed`, `inputs.noise_seed`, or `inputs.value` | Injects seed integer. |
-| `APP_INPUT_IMAGE` | `inputs.image` or `inputs.value` | Injects uploaded input image filename. |
+| `APP_INPUT_IMAGE` / `APP_INPUT_IMAGE_1` | `inputs.image` or `inputs.value` | Injects uploaded primary input image filename. |
+| `APP_INPUT_IMAGE_2..N` | `inputs.image` or `inputs.value` | Injects secondary reference images from `extraInputImages`; omitted slots are pruned along with downstream links pointing to them. |
 | `APP_NEGATIVE_PROMPT` | `inputs.text` or `inputs.value` | Appends negative prompt suffix (with automatic comma separation). |
-| `APP_OUTPUT_VIDEO` | Output node | Identifies video output node (for `gifs`/`videos`). |
-| `APP_OUTPUT_IMAGE` | Output node | Identifies image output node (for `images`). |
+| `APP_INPUT_LATENT` | `latent_path`, `clip_index`, `folder` (or `value`) | Sets `latent_path`, `clip_index: 1`, `folder: 'input'` when `inputLatent` is provided (or clears with `clip_index: 0`). When active, strips `first_frame` from `MiniMaxH3ImageToVideo` nodes so latent context controls frame 0. |
+| `APP_KEYSTONE_LATENT` | `latent_path`, `clip_index`, `folder` (or `value`) | Sets `latent_path`, `clip_index: 1`, `folder: 'input'` when `keystoneLatent` is provided (or clears with `clip_index: 0`). |
+| `APP_SHOT_NUMBER` | `inputs.value` or `inputs.shot_number` | Injects 1-based `shotNumber` (defaults to `2` if `inputLatent` is set, else `1`). |
+| `APP_OUTPUT_VIDEO` | Output node | Identifies video output node (reads `gifs` or `images`). |
+| `APP_OUTPUT_IMAGE` | Output node | Identifies image output node (reads `images`). |
+| `APP_OUTPUT_LATENT` | Output node | Identifies latent output node (reads `latents`). |
 | `APP_PROMPT_OUTPUT` | Text output node | Extracts resolved prompt text from history (e.g. wildcards). |
 
 ---
@@ -268,6 +288,7 @@ Zero-dependency HTTP helper functions for direct ComfyUI API interactions:
 ```js
 import {
   uploadImageToComfy,
+  uploadLatentToComfy,
   queuePromptToComfy,
   getComfyPromptHistory,
   downloadComfyFile,
@@ -276,8 +297,9 @@ import {
 
 const serverUrl = 'http://127.0.0.1:8188';
 
-// 1. Upload an image buffer via multipart/form-data
+// 1. Upload an image or .safetensors latent buffer via multipart/form-data
 const uploadedFilename = await uploadImageToComfy(serverUrl, imageBuffer, 'input.png');
+const uploadedLatent = await uploadLatentToComfy(serverUrl, latentBuffer, 'prev_shot.safetensors');
 
 // 2. Queue prompt workflow
 const promptId = await queuePromptToComfy(serverUrl, workflowJson, 'client-id-123');
@@ -285,8 +307,8 @@ const promptId = await queuePromptToComfy(serverUrl, workflowJson, 'client-id-12
 // 3. Fetch prompt execution history
 const history = await getComfyPromptHistory(serverUrl, promptId);
 
-// 4. Download output file from /view endpoint directly to disk
-await downloadComfyFile(serverUrl, 'ComfyUI_00001_.png', '', 'output', './downloaded.png');
+// 4. Download output file from /view endpoint directly to disk (optional timeoutMs defaults to 60000)
+await downloadComfyFile(serverUrl, 'ComfyUI_00001_.png', '', 'output', './downloaded.png', 60000);
 
 // 5. Interrupt active generation
 const ok = await interruptComfy(serverUrl);
@@ -313,7 +335,7 @@ On connection establishment, `ComfyServerPool` queries `/queue` to discover any 
 
 ## Testing
 
-Run the full test suite (66 tests across pool, client, and workflow modules):
+Run the full test suite (81 tests across pool, client, and workflow modules):
 
 ```bash
 npm test

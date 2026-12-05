@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import {
   ComfyWsClient,
   uploadImageToComfy,
+  uploadLatentToComfy,
   queuePromptToComfy,
   downloadComfyFile,
   getComfyPromptHistory,
@@ -155,12 +156,16 @@ export class ComfyServerPool extends EventEmitter {
   }
 
   // Overridable API methods
-  prepareWorkflow(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages) {
-    return prepareWorkflowJson(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages);
+  prepareWorkflow(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages, continuityOptions) {
+    return prepareWorkflowJson(workflowTemplate, prompt, seed, inputImageName, negativePrompt, extraInputImages, continuityOptions);
   }
 
   async uploadImage(serverUrl, fileBuffer, filename) {
     return uploadImageToComfy(serverUrl, fileBuffer, filename);
+  }
+
+  async uploadLatent(serverUrl, fileBuffer, filename) {
+    return uploadLatentToComfy(serverUrl, fileBuffer, filename);
   }
 
   async queuePrompt(serverUrl, workflow, clientId) {
@@ -614,6 +619,7 @@ export class ComfyServerPool extends EventEmitter {
       let videoOutputNodeId = null;
       let imageOutputNodeId = null;
       let promptOutputNodeId = null;
+      let latentOutputNodeId = null;
       let isSettled = false;
       let pendingEvents = [];
 
@@ -737,11 +743,28 @@ export class ComfyServerPool extends EventEmitter {
             }
           }
 
+          let savedLatent = false;
+          if (latentOutputNodeId && job.latentOutputDestPath && history.outputs[latentOutputNodeId]) {
+            const latentFiles = history.outputs[latentOutputNodeId].latents || [];
+            if (latentFiles.length > 0) {
+              const latentInfo = latentFiles[0];
+              await this.downloadFile(
+                serverUrl,
+                latentInfo.filename,
+                latentInfo.subfolder,
+                latentInfo.type,
+                job.latentOutputDestPath
+              );
+              savedLatent = true;
+            }
+          }
+
           resolve({
             serverUrl,
             promptId,
             history,
-            resolvedPrompt
+            resolvedPrompt,
+            savedLatent
           });
         } catch (err) {
           reject(err);
@@ -771,6 +794,8 @@ export class ComfyServerPool extends EventEmitter {
       try {
         let localInputImageName = '';
         const localExtraInputImages = {};
+        let localInputLatentName = null;
+        let localKeystoneLatentName = null;
 
         if (!job.promptId && job.inputImage) {
           checkAborted();
@@ -792,14 +817,59 @@ export class ComfyServerPool extends EventEmitter {
           }
         }
 
+        if (!job.promptId && job.inputLatent) {
+          if (typeof job.inputLatent === 'string' && job.inputLatent.trim()) {
+            localInputLatentName = job.inputLatent.trim();
+          } else if (job.inputLatent.buffer && job.inputLatent.filename) {
+            checkAborted();
+            localInputLatentName = await this.uploadLatent(
+              serverUrl,
+              job.inputLatent.buffer,
+              job.inputLatent.filename
+            );
+          }
+        }
+
+        if (!job.promptId && job.keystoneLatent) {
+          const sameAsInput =
+            job.keystoneLatent === job.inputLatent ||
+            (typeof job.keystoneLatent === 'string' && job.keystoneLatent.trim() === localInputLatentName) ||
+            (job.inputLatent?.filename && job.keystoneLatent?.filename === job.inputLatent.filename);
+          if (sameAsInput && localInputLatentName) {
+            localKeystoneLatentName = localInputLatentName;
+          } else if (typeof job.keystoneLatent === 'string' && job.keystoneLatent.trim()) {
+            localKeystoneLatentName = job.keystoneLatent.trim();
+          } else if (job.keystoneLatent.buffer && job.keystoneLatent.filename) {
+            checkAborted();
+            localKeystoneLatentName = await this.uploadLatent(
+              serverUrl,
+              job.keystoneLatent.buffer,
+              job.keystoneLatent.filename
+            );
+          }
+        }
+
         checkAborted();
         let workflow;
         ({
           workflow,
           videoOutputNodeId,
           imageOutputNodeId,
-          promptOutputNodeId
-        } = this.prepareWorkflow(job.workflowTemplate, job.prompt, job.seed, localInputImageName, job.negativePrompt, localExtraInputImages));
+          promptOutputNodeId,
+          latentOutputNodeId
+        } = this.prepareWorkflow(
+          job.workflowTemplate,
+          job.prompt,
+          job.seed,
+          localInputImageName,
+          job.negativePrompt,
+          localExtraInputImages,
+          {
+            inputLatent: localInputLatentName,
+            keystoneLatent: localKeystoneLatentName,
+            shotNumber: job.shotNumber
+          }
+        ));
 
         checkAborted();
 

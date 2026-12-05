@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { ComfyServerPool } from '../pool.js';
-import { uploadImageToComfy, getImageMimeType } from '../client.js';
+import { uploadImageToComfy, uploadLatentToComfy, getImageMimeType } from '../client.js';
 import { createTestPool, MockWebSocket } from './test_helper.js';
 
 // Mock the 'ws' module using the MockWebSocket class
@@ -1401,10 +1401,103 @@ describe('ComfyServerPool', () => {
         {
           APP_INPUT_IMAGE_1: 'comfy_char.jpg',
           APP_INPUT_IMAGE_2: 'already_uploaded.webp'
+        },
+        {
+          inputLatent: null,
+          keystoneLatent: null,
+          shotNumber: undefined
         }
       );
 
       pool.stop();
+    });
+
+    it('uploads inputLatent once when keystoneLatent matches, forwards continuity options, and downloads APP_OUTPUT_LATENT', async () => {
+      const { pool, mocks } = createTestPool({ servers: ['http://gpu1:8188'] });
+      const client = pool.getClient('http://gpu1:8188');
+      await vi.advanceTimersByTimeAsync(1);
+
+      mocks.uploadLatent.mockImplementation(async (_url, _buf, fname) => `comfy_${fname}`);
+      mocks.prepareWorkflow.mockReturnValueOnce({
+        workflow: {},
+        foundInputImage: true,
+        foundPrompt: true,
+        foundSeed: true,
+        videoOutputNodeId: '12',
+        imageOutputNodeId: null,
+        promptOutputNodeId: null,
+        latentOutputNodeId: '207'
+      });
+      mocks.getPromptHistory.mockResolvedValueOnce({
+        outputs: {
+          '12': { gifs: [{ filename: 'clip.mp4', subfolder: '', type: 'output' }] },
+          '207': { latents: [{ filename: 'clip_00001_.safetensors', subfolder: 'h3_continuity', type: 'output' }] }
+        }
+      });
+
+      const sharedLatent = { filename: 'latent_n1_100.safetensors', buffer: Buffer.from('safetensors-bytes') };
+      const outPath = path.join(tempDir, 'out.mp4');
+      const latentOutPath = path.join(tempDir, 'out.safetensors');
+
+      const dispatchPromise = pool.dispatch('http://gpu1:8188', {
+        id: 'job-continuity',
+        jobType: 'video',
+        prompt: 'continue smoothly',
+        seed: 200,
+        workflowTemplate: {},
+        inputLatent: sharedLatent,
+        keystoneLatent: sharedLatent,
+        shotNumber: 2,
+        latentOutputDestPath: latentOutPath,
+        outputDestPath: outPath
+      });
+
+      await vi.advanceTimersByTimeAsync(1);
+      client.emit('execution_success', 'prompt-test-123');
+      await vi.advanceTimersByTimeAsync(1);
+
+      const res = await dispatchPromise;
+      expect(res.savedLatent).toBe(true);
+      expect(mocks.uploadLatent).toHaveBeenCalledTimes(1);
+      expect(mocks.uploadLatent).toHaveBeenCalledWith('http://gpu1:8188', sharedLatent.buffer, 'latent_n1_100.safetensors');
+      expect(mocks.prepareWorkflow).toHaveBeenCalledWith(
+        {},
+        'continue smoothly',
+        200,
+        '',
+        undefined,
+        {},
+        {
+          inputLatent: 'comfy_latent_n1_100.safetensors',
+          keystoneLatent: 'comfy_latent_n1_100.safetensors',
+          shotNumber: 2
+        }
+      );
+      expect(mocks.downloadFile).toHaveBeenCalledWith(
+        'http://gpu1:8188',
+        'clip_00001_.safetensors',
+        'h3_continuity',
+        'output',
+        latentOutPath
+      );
+
+      pool.stop();
+    });
+
+    it('supports uploadLatentToComfy multipart payload and .safetensors MIME type', async () => {
+      expect(getImageMimeType('clip.safetensors')).toBe('application/octet-stream');
+
+      const seenBodies = [];
+      const mockFetch = vi.fn().mockImplementation(async (_url, opts) => {
+        seenBodies.push(opts.body.toString('utf8'));
+        return { ok: true, json: async () => ({ name: 'clip.safetensors' }) };
+      });
+      vi.stubGlobal('fetch', mockFetch);
+
+      const uploadedName = await uploadLatentToComfy('http://gpu1:8188', Buffer.from('latentbytes'), 'clip.safetensors');
+      expect(uploadedName).toBe('clip.safetensors');
+      expect(seenBodies[0]).toContain('Content-Type: application/octet-stream');
+      expect(seenBodies[0]).toContain('name="overwrite"');
     });
 
     it('sets Content-Type based on image extension in uploadImageToComfy', async () => {
