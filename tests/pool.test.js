@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { ComfyServerPool } from '../pool.js';
-import { uploadImageToComfy, uploadLatentToComfy, getImageMimeType } from '../client.js';
+import { uploadImageToComfy, uploadLatentToComfy, uploadVideoToComfy, getImageMimeType } from '../client.js';
 import { createTestPool, MockWebSocket } from './test_helper.js';
 
 // Mock the 'ws' module using the MockWebSocket class
@@ -1519,6 +1519,66 @@ describe('ComfyServerPool', () => {
 
       expect(seenBodies[0]).toContain('Content-Type: image/jpeg');
       expect(seenBodies[1]).toContain('Content-Type: image/webp');
+    });
+
+    it('uploads job.inputVideo, forwards inputVideo to prepareWorkflow, and supports uploadVideoToComfy .mp4 MIME', async () => {
+      expect(getImageMimeType('branch.mp4')).toBe('video/mp4');
+      expect(getImageMimeType('branch.webm')).toBe('video/webm');
+      expect(getImageMimeType('branch.mov')).toBe('video/quicktime');
+
+      const seenBodies = [];
+      const mockFetch = vi.fn().mockImplementation(async (_url, opts) => {
+        seenBodies.push(opts.body.toString('utf8'));
+        return { ok: true, json: async () => ({ name: 'comfy_branch.mp4' }) };
+      });
+      vi.stubGlobal('fetch', mockFetch);
+
+      const directName = await uploadVideoToComfy('http://gpu1:8188', Buffer.from('mp4bytes'), 'branch.mp4');
+      expect(directName).toBe('comfy_branch.mp4');
+      expect(seenBodies[0]).toContain('Content-Type: video/mp4');
+      expect(seenBodies[0]).toContain('name="overwrite"');
+
+      const { pool, mocks } = createTestPool({ servers: ['http://gpu1:8188'] });
+      const client = pool.getClient('http://gpu1:8188');
+      await vi.advanceTimersByTimeAsync(1);
+
+      const videoBuf = Buffer.from('fake-mp4-buffer');
+      mocks.uploadVideo.mockResolvedValueOnce('uploaded_clip.mp4');
+      const outPath = path.join(tempDir, 'upscaled.mp4');
+
+      const dispatchPromise = pool.dispatch('http://gpu1:8188', {
+        id: 'job-upscale-vid',
+        jobType: 'video_upscale',
+        prompt: '',
+        seed: 999,
+        workflowTemplate: {},
+        inputVideo: { filename: 'concat_n1.mp4', buffer: videoBuf },
+        outputDestPath: outPath
+      });
+
+      await vi.advanceTimersByTimeAsync(1);
+      client.emit('execution_success', 'prompt-test-123');
+      await vi.advanceTimersByTimeAsync(1);
+
+      const res = await dispatchPromise;
+      expect(res.promptId).toBe('prompt-test-123');
+      expect(mocks.uploadVideo).toHaveBeenCalledWith('http://gpu1:8188', videoBuf, 'concat_n1.mp4');
+      expect(mocks.prepareWorkflow).toHaveBeenCalledWith(
+        {},
+        '',
+        999,
+        '',
+        undefined,
+        {},
+        {
+          inputLatent: null,
+          keystoneLatent: null,
+          shotNumber: undefined,
+          inputVideo: 'uploaded_clip.mp4'
+        }
+      );
+
+      pool.stop();
     });
   });
 });

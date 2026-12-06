@@ -40,6 +40,7 @@ export function createTestPool(options = {}, mockOverrides = {}) {
     })),
     uploadImage: vi.fn().mockImplementation((serverUrl, fileBuffer, filename) => Promise.resolve(filename)),
     uploadLatent: vi.fn().mockImplementation((serverUrl, fileBuffer, filename) => Promise.resolve(filename)),
+    uploadVideo: vi.fn().mockImplementation((serverUrl, fileBuffer, filename) => Promise.resolve(filename)),
     queuePrompt: vi.fn().mockImplementation((serverUrl, workflow, clientId) => Promise.resolve('prompt-test-123')),
     downloadFile: vi.fn().mockImplementation((serverUrl, filename, subfolder, type, localDestPath) => Promise.resolve()),
     getPromptHistory: vi.fn().mockImplementation((serverUrl, promptId) => Promise.resolve({
@@ -64,6 +65,10 @@ export function createTestPool(options = {}, mockOverrides = {}) {
 
     async uploadLatent(serverUrl, fileBuffer, filename) {
       return TestComfyServerPool.mocks.uploadLatent(serverUrl, fileBuffer, filename);
+    }
+
+    async uploadVideo(serverUrl, fileBuffer, filename) {
+      return TestComfyServerPool.mocks.uploadVideo(serverUrl, fileBuffer, filename);
     }
 
     async queuePrompt(serverUrl, workflow, clientId) {

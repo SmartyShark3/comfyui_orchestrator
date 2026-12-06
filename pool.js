@@ -3,6 +3,7 @@ import {
   ComfyWsClient,
   uploadImageToComfy,
   uploadLatentToComfy,
+  uploadVideoToComfy,
   queuePromptToComfy,
   downloadComfyFile,
   getComfyPromptHistory,
@@ -168,12 +169,16 @@ export class ComfyServerPool extends EventEmitter {
     return uploadLatentToComfy(serverUrl, fileBuffer, filename);
   }
 
+  async uploadVideo(serverUrl, fileBuffer, filename) {
+    return uploadVideoToComfy(serverUrl, fileBuffer, filename);
+  }
+
   async queuePrompt(serverUrl, workflow, clientId) {
     return queuePromptToComfy(serverUrl, workflow, clientId);
   }
 
   async downloadFile(serverUrl, filename, subfolder, type, localDestPath) {
-    return downloadComfyFile(serverUrl, filename, subfolder, type, localDestPath);
+    return downloadComfyFile(serverUrl, filename, subfolder, type, localDestPath, 120000);
   }
 
   async getPromptHistory(serverUrl, promptId) {
@@ -793,6 +798,7 @@ export class ComfyServerPool extends EventEmitter {
 
       try {
         let localInputImageName = '';
+        let localInputVideoName = null;
         const localExtraInputImages = {};
         let localInputLatentName = null;
         let localKeystoneLatentName = null;
@@ -804,6 +810,19 @@ export class ComfyServerPool extends EventEmitter {
             job.inputImage.buffer,
             job.inputImage.filename
           );
+        }
+
+        if (!job.promptId && job.inputVideo) {
+          if (typeof job.inputVideo === 'string' && job.inputVideo.trim()) {
+            localInputVideoName = job.inputVideo.trim();
+          } else if (job.inputVideo.buffer && job.inputVideo.filename) {
+            checkAborted();
+            localInputVideoName = await this.uploadVideo(
+              serverUrl,
+              job.inputVideo.buffer,
+              job.inputVideo.filename
+            );
+          }
         }
 
         if (!job.promptId && job.extraInputImages && typeof job.extraInputImages === 'object') {
@@ -867,7 +886,8 @@ export class ComfyServerPool extends EventEmitter {
           {
             inputLatent: localInputLatentName,
             keystoneLatent: localKeystoneLatentName,
-            shotNumber: job.shotNumber
+            shotNumber: job.shotNumber,
+            ...(localInputVideoName ? { inputVideo: localInputVideoName } : {})
           }
         ));
 

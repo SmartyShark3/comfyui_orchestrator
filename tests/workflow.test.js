@@ -332,5 +332,26 @@ describe('Workflow JSON preparation', () => {
     expect(round2.workflow["6"].inputs.first_frame).toBeUndefined();
     expect(round2.workflow["6"].inputs.height).toEqual(["11", 1]);
   });
+
+  it('populates APP_INPUT_VIDEO using file, video, or value keys', () => {
+    const mockWorkflow = {
+      "1": { "inputs": { "file": "" }, "class_type": "LoadVideo", "_meta": { "title": "APP_INPUT_VIDEO" } },
+      "2": { "inputs": {}, "class_type": "SaveVideo", "_meta": { "title": "APP_OUTPUT_VIDEO" } }
+    };
+
+    const { workflow, foundInputVideo, videoOutputNodeId } = prepareWorkflowJson(
+      mockWorkflow,
+      "",
+      77,
+      "",
+      undefined,
+      {},
+      { inputVideo: "uploaded_branch.mp4" }
+    );
+
+    expect(foundInputVideo).toBe(true);
+    expect(videoOutputNodeId).toBe("2");
+    expect(workflow["1"].inputs.file).toBe("uploaded_branch.mp4");
+  });
 });
 

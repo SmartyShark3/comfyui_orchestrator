@@ -1,6 +1,7 @@
 export {
   uploadImageToComfy,
   uploadLatentToComfy,
+  uploadVideoToComfy,
   queuePromptToComfy,
   downloadComfyFile,
   getComfyPromptHistory,

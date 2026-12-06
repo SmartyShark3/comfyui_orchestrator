@@ -21,6 +21,12 @@ export function getImageMimeType(filename) {
       return 'image/gif';
     case '.safetensors':
       return 'application/octet-stream';
+    case '.mp4':
+      return 'video/mp4';
+    case '.webm':
+      return 'video/webm';
+    case '.mov':
+      return 'video/quicktime';
     case '.png':
     default:
       return 'image/png';
@@ -67,16 +73,18 @@ export async function uploadImageToComfy(comfyUrl, fileBuffer, filename) {
   return result.name; // returns the filename ComfyUI saved it as
 }
 
-/**
- * Helper to upload a `.safetensors` latent file to ComfyUI's input directory via `/upload/image`.
- */
-export async function uploadLatentToComfy(comfyUrl, fileBuffer, filename) {
+async function uploadOverwriteAssetToComfy(comfyUrl, fileBuffer, filename, {
+  boundaryPrefix,
+  mimeType = getImageMimeType(filename),
+  timeoutMs = 120000,
+  errorLabel = 'file'
+} = {}) {
   const uploadUrl = `${comfyUrl}/upload/image`;
-  const boundary = `----LatentUploadBoundary${Math.random().toString(36).substring(2)}`;
+  const boundary = `----${boundaryPrefix}${Math.random().toString(36).substring(2)}`;
   const header =
     `--${boundary}\r\n` +
     `Content-Disposition: form-data; name="image"; filename="${filename}"\r\n` +
-    `Content-Type: application/octet-stream\r\n\r\n`;
+    `Content-Type: ${mimeType}\r\n\r\n`;
   const overwriteField =
     `\r\n--${boundary}\r\n` +
     `Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue`;
@@ -96,16 +104,40 @@ export async function uploadLatentToComfy(comfyUrl, fileBuffer, filename) {
       'Content-Length': body.length.toString()
     },
     body,
-    signal: AbortSignal.timeout(120000)
+    signal: AbortSignal.timeout(timeoutMs)
   });
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`Failed to upload latent to ComfyUI: ${response.statusText} - ${errorText}`);
+    throw new Error(`Failed to upload ${errorLabel} to ComfyUI: ${response.statusText} - ${errorText}`);
   }
 
   const result = await response.json();
   return result.name;
+}
+
+/**
+ * Helper to upload a `.safetensors` latent file to ComfyUI's input directory via `/upload/image`.
+ */
+export async function uploadLatentToComfy(comfyUrl, fileBuffer, filename) {
+  return uploadOverwriteAssetToComfy(comfyUrl, fileBuffer, filename, {
+    boundaryPrefix: 'LatentUploadBoundary',
+    mimeType: getImageMimeType(filename),
+    timeoutMs: 120000,
+    errorLabel: 'latent'
+  });
+}
+
+/**
+ * Helper to upload a video file to ComfyUI's input directory via `/upload/image`.
+ */
+export async function uploadVideoToComfy(comfyUrl, fileBuffer, filename) {
+  return uploadOverwriteAssetToComfy(comfyUrl, fileBuffer, filename, {
+    boundaryPrefix: 'VideoUploadBoundary',
+    mimeType: getImageMimeType(filename),
+    timeoutMs: 120000,
+    errorLabel: 'video'
+  });
 }
 
 /**

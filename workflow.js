@@ -11,8 +11,9 @@
     continuityOptions = {}
   ) {
     const workflow = JSON.parse(JSON.stringify(workflowJson)); // clone
-    const { inputLatent = null, keystoneLatent = null, shotNumber = null } = continuityOptions || {};
+    const { inputLatent = null, keystoneLatent = null, shotNumber = null, inputVideo = null } = continuityOptions || {};
     let foundInputImage = false;
+    let foundInputVideo = false;
     let foundPrompt = false;
     let foundSeed = false;
     let foundNegativePrompt = false;
@@ -37,6 +38,19 @@
             node.inputs.image = imageName;
           }
           foundInputImage = true;
+        }
+      } else if (title === 'APP_INPUT_VIDEO') {
+        if (node.inputs && typeof inputVideo === 'string' && inputVideo.trim()) {
+          if ('file' in node.inputs) {
+            node.inputs.file = inputVideo;
+          } else if ('video' in node.inputs) {
+            node.inputs.video = inputVideo;
+          } else if ('value' in node.inputs) {
+            node.inputs.value = inputVideo;
+          } else {
+            node.inputs.file = inputVideo;
+          }
+          foundInputVideo = true;
         }
       } else if (title && /^APP_INPUT_IMAGE_([2-9]|\d{2,})$/.test(title)) {
         const extraName = extraInputImages && typeof extraInputImages === 'object' ? extraInputImages[title] : null;
@@ -192,6 +206,7 @@
     return {
       workflow,
       foundInputImage,
+      foundInputVideo,
       foundPrompt,
       foundSeed,
       foundNegativePrompt,
